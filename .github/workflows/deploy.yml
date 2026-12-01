@@ -1,0 +1,86 @@
+# One-click deployment.
+#   * Automatic: every push/merge to main.
+#   * Manual ("one click"): GitHub -> Actions -> "Deploy" -> "Run workflow".
+# The full CI pipeline (all tests + coverage gate) runs first; nothing deploys unless it passes.
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # needed to create the GitHub Release
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    name: Deploy
+    needs: ci
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ steps.azure.outputs.webapp-url }}
+    env:
+      HAS_AZURE: ${{ secrets.AZURE_WEBAPP_PUBLISH_PROFILE != '' && vars.AZURE_WEBAPP_NAME != '' }}
+      VERSION: 1.0.${{ github.run_number }}
+    steps:
+      - name: Download the tested package
+        uses: actions/download-artifact@v4
+        with:
+          name: halovision-app
+          path: publish
+
+      - name: Zip the package
+        run: cd publish && zip -qr "../halovision-app-${VERSION}.zip" .
+
+      # Versioned release asset: the exact build that passed CI, downloadable from the Releases page.
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "v${VERSION}" "halovision-app-${VERSION}.zip"
+          --repo "${{ github.repository }}"
+          --target "${{ github.sha }}"
+          --title "Halo Vision ${VERSION}"
+          --notes "Automated release from commit ${{ github.sha }}. All unit and integration tests passed; coverage gate met."
+
+      # Deploys to Azure App Service when the repo has the AZURE_WEBAPP_NAME variable and
+      # AZURE_WEBAPP_PUBLISH_PROFILE secret set (see README). Otherwise this step is skipped.
+      - name: Deploy to Azure App Service
+        id: azure
+        if: env.HAS_AZURE == 'true'
+        uses: Azure/webapps-deploy@v3
+        with:
+          app-name: ${{ vars.AZURE_WEBAPP_NAME }}
+          publish-profile: ${{ secrets.AZURE_WEBAPP_PUBLISH_PROFILE }}
+          package: publish
+
+      - name: Smoke test the deployed app
+        if: env.HAS_AZURE == 'true'
+        run: |
+          url="${{ steps.azure.outputs.webapp-url }}"
+          for i in 1 2 3 4 5 6; do
+            if curl -fsS "$url/health"; then echo; echo "Deployed app is healthy."; exit 0; fi
+            echo "Waiting for app to start ($i/6)..."; sleep 10
+          done
+          echo "Health check failed at $url/health"; exit 1
+
+      - name: Summary
+        run: |
+          {
+            echo "### Deployment ${VERSION}"
+            echo "- Release: v${VERSION} (package attached)"
+            if [ "$HAS_AZURE" = "true" ]; then
+              echo "- Azure App Service: ${{ steps.azure.outputs.webapp-url }}"
+            else
+              echo "- Azure deploy skipped: set AZURE_WEBAPP_NAME (variable) and AZURE_WEBAPP_PUBLISH_PROFILE (secret) to enable it."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

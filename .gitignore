@@ -1,0 +1,38 @@
+# .NET build output
+bin/
+obj/
+*.user
+*.suo
+.vs/
+.idea/
+
+# Local SQLite databases created by the API in Development
+*.db
+*.db-shm
+*.db-wal
+
+# Test results and coverage reports
+TestResults/
+coverage/
+coverage-report/
+*.cobertura.xml
+
+# Node / Vite
+node_modules/
+dist/
+
+# Built web app copied into the API at deploy time
+CompanionApp/Backend/HaloVision.Api/wwwroot/
+
+# Publish output
+publish/
+
+# Secrets: never commit these
+*.pfx
+*.PublishSettings
+.env
+.env.*
+
+# OS files
+.DS_Store
+Thumbs.db

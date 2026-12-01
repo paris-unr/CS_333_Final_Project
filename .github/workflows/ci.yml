@@ -1,0 +1,181 @@
+# Continuous integration: build + test + coverage gate + package.
+# Runs automatically on every push to a feature branch and on every pull request into main.
+# Pushes to main run this same workflow through deploy.yml (so main is tested before it ships).
+name: CI
+
+on:
+  push:
+    branches-ignore: [main]
+  pull_request:
+    branches: [main]
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_VERSION: 10.0.x
+  NODE_VERSION: 22
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  backend-unit-tests:
+    name: Backend unit tests + coverage (>= 75%)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: CompanionApp/Backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Restore
+        run: dotnet restore HaloVision.slnx
+
+      - name: Build (Release)
+        run: dotnet build HaloVision.slnx --configuration Release --no-restore
+
+      # Coverlet is configured in HaloVision.Api.Tests.csproj: this step FAILS if line coverage < 75%.
+      - name: Run unit tests with coverage gate
+        run: >
+          dotnet test HaloVision.Api.Tests/HaloVision.Api.Tests.csproj
+          --configuration Release --no-build
+          --logger "trx;LogFileName=unit-tests.trx"
+          --results-directory TestResults
+
+      - name: Coverage report
+        if: always()
+        continue-on-error: true
+        uses: danielpalme/ReportGenerator-GitHub-Action@5
+        with:
+          reports: CompanionApp/Backend/HaloVision.Api.Tests/TestResults/coverage/coverage.cobertura.xml
+          targetdir: coverage-report
+          reporttypes: HtmlInline;MarkdownSummaryGithub;Badges
+
+      - name: Add coverage to the run summary
+        if: always()
+        continue-on-error: true
+        working-directory: .
+        run: cat coverage-report/SummaryGithub.md >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Upload test results and coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-unit-tests-and-coverage
+          path: |
+            CompanionApp/Backend/TestResults
+            CompanionApp/Backend/HaloVision.Api.Tests/TestResults/coverage
+            coverage-report
+
+  backend-integration-tests:
+    name: Backend integration tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: CompanionApp/Backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Run integration tests
+        run: >
+          dotnet test HaloVision.Api.IntegrationTests/HaloVision.Api.IntegrationTests.csproj
+          --configuration Release
+          --logger "trx;LogFileName=integration-tests.trx"
+          --logger "console;verbosity=normal"
+          --results-directory TestResults
+
+      - name: Upload integration test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-integration-tests
+          path: CompanionApp/Backend/TestResults
+
+  web:
+    name: Web app type-check, build, tests + coverage
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: CompanionApp/Web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: CompanionApp/Web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check and build
+        run: npm run build
+
+      # Fails if web coverage is below the thresholds in vite.config.ts (75%).
+      - name: Unit tests with coverage gate
+        run: npm run test:coverage
+
+      - name: Upload web coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-coverage
+          path: CompanionApp/Web/coverage
+
+  package:
+    name: Package deployable app
+    needs: [backend-unit-tests, backend-integration-tests, web]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: CompanionApp/Web/package-lock.json
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Build web app
+        working-directory: CompanionApp/Web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Copy web app into the API's wwwroot
+        run: |
+          mkdir -p CompanionApp/Backend/HaloVision.Api/wwwroot
+          cp -a CompanionApp/Web/dist/. CompanionApp/Backend/HaloVision.Api/wwwroot/
+
+      - name: Publish API + web app (Release)
+        run: >
+          dotnet publish CompanionApp/Backend/HaloVision.Api/HaloVision.Api.csproj
+          --configuration Release
+          --output publish
+          -p:Version=1.0.${{ github.run_number }}
+
+      - name: Record build info
+        run: |
+          printf 'version=1.0.%s\ncommit=%s\nbuilt=%s\n' \
+            "${{ github.run_number }}" "${{ github.sha }}" "$(date -u +%FT%TZ)" > publish/build-info.txt
+
+      - name: Upload deployable package
+        uses: actions/upload-artifact@v4
+        with:
+          name: halovision-app
+          path: publish
+          retention-days: 30

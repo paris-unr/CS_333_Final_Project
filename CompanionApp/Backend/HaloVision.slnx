@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="HaloVision.Api.IntegrationTests/HaloVision.Api.IntegrationTests.csproj" />
+  <Project Path="HaloVision.Api.Tests/HaloVision.Api.Tests.csproj" />
+  <Project Path="HaloVision.Api/HaloVision.Api.csproj" />
+</Solution>
