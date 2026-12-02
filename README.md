@@ -133,3 +133,5 @@ GitHub Release; only the Azure step is skipped.
 5. **Actions → Deploy → Run workflow**.
 
 Never commit the publish profile, passwords, or connection strings with secrets.
+
+_CI demo: this line was added on a feature branch to a pull-request build._
