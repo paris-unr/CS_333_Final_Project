@@ -342,7 +342,7 @@ export default function App() {
           <div className="auth-brand">
             <BrandMark />
             <h1 id="auth-title">Halo Vision</h1>
-            <p>Guide app</p>
+            <p>Guide app . CS 333 demo v2</p>
           </div>
 
           <form className="auth-form" onSubmit={handleAuth}>
